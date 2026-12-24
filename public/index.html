@@ -1,0 +1,114 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thappio</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#14532d">
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+body{margin:0;font:15px system-ui,sans-serif;background:#eef2ee;color:#17231b}
+header{background:#14532d;color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center}
+main{display:grid;grid-template-columns:230px 1fr 260px;gap:12px;padding:12px}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+section{background:#fff;border:1px solid #cdd8cf;border-radius:6px;padding:10px;min-width:0}
+input,select,textarea,button{font:inherit;padding:8px;border:1px solid #9fb0a3;border-radius:4px;max-width:100%;box-sizing:border-box;margin:2px 0}
+button{background:#fff;cursor:pointer}button.go{background:#facc15;border-color:#a16207}
+#stage{overflow:auto;padding:16px}
+.label{position:relative;background:#fff;color:#000;overflow:hidden;box-shadow:0 0 0 1px #777}
+.item{position:absolute;white-space:pre;line-height:1.15;cursor:move;touch-action:none}
+.sel{outline:1px dashed #d97706}.row{display:flex;gap:4px;align-items:center;margin:4px 0;flex-wrap:wrap}
+[hidden]{display:none!important}#login{max-width:300px;margin:12vh auto}#login input,#login button{width:100%}
+#print{display:none}
+@media print{body{background:#fff}body>*:not(#print){display:none!important}#print{display:block}#print .label{box-shadow:none;break-after:page}}
+</style><style id="page"></style></head><body>
+<section id="login"><h2>Thappio</h2><input id="u" placeholder="Username" autocomplete="username"><input id="p" type="password" placeholder="Password"><button class="go" id="in">Sign in</button></section>
+<header hidden><b>Thappio</b><span><button id="adm" hidden>Manage users</button> <button id="out">Sign out</button></span></header>
+<main hidden>
+<section><button id="new">New label</button><input id="find" placeholder="Search saved labels"><div id="list"></div><button id="bin">Show trash</button><h4>Templates</h4><div id="tpl"></div>
+<div id="tools" hidden><button id="mt">Save as template</button><label>Photograph a label<input id="cam" type="file" accept="image/*" capture="environment"></label></div></section>
+<section><div class="row"><select id="size"><option value="">Custom size</option><option>38x25</option><option>50x25</option><option>50x30</option><option>75x50</option><option>100x50</option><option>100x150</option></select>
+<input id="w" type="number" min="10" max="300" style="width:70px">×<input id="h" type="number" min="10" max="300" style="width:70px">mm</div>
+<div class="row"><button data-add="text">Add text</button><button data-add="barcode">Add barcode</button><button data-add="qr">Add QR</button><button data-add="box">Add box</button></div>
+<div id="stage"></div></section>
+<section><input id="name" placeholder="Label name"><div class="row"><button class="go" id="save">Save</button><button id="copy">Save as copy</button><button id="del">Delete</button></div>
+<div id="props" hidden><textarea id="val" rows="3" placeholder="Content, e.g. {{product}}"></textarea><div class="row">Size mm <input id="sz" type="number" step="0.5" min="1" style="width:80px"><button id="bold">Bold</button><button id="rm">Remove item</button></div></div>
+<hr><div class="row">Copies <input id="n" type="number" value="1" min="1" max="500" style="width:80px"></div>
+<textarea id="csv" rows="4" placeholder="Batch print: paste CSV with headings, e.g.&#10;product,price&#10;Tea,120"></textarea>
+<p>{{date}} prints today, {{serial}} counts up.</p><button class="go" id="pr">Print</button> <button id="share">Share sticker</button></section>
+</main>
+<section id="users" hidden style="margin:12px"><h3>Users</h3><input id="nu" placeholder="New username"><input id="np" type="password" placeholder="Password, 8+ characters"><button id="mk">Create user</button><div id="ul"></div></section>
+<div id="print"></div>
+<script>
+const $=s=>document.querySelector(s), MM=96/25.4;
+let d, id=null, sel=null, all=[], trash=false;
+const fresh=()=>({w:50,h:30,items:[{type:'text',x:3,y:3,size:4,value:'Product name'}]});
+async function api(path,method='GET',body){
+  const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+(localStorage.t||'')},body:body&&JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){if(r.status==401&&path!='login')signOut();const m=typeof j.detail=='string'?j.detail:'Check the fields (username 3+, password 8+ characters)';alert(m);throw m}
+  return j}
+function signOut(){localStorage.clear();location.reload()}
+function btn(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=fn;return b}
+function make(data,row={},edit){
+  const L=document.createElement('div');L.className='label';L.style.width=data.w+'mm';L.style.height=data.h+'mm';
+  const fill=s=>String(s).replace(/{{(\w+)}}/g,(m,k)=>row[k]??m);
+  data.items.forEach(it=>{
+    const e=document.createElement('div');e.className='item'+(edit&&it===sel?' sel':'');
+    e.style.left=it.x+'mm';e.style.top=it.y+'mm';
+    const v=edit?it.value:fill(it.value);
+    try{
+      if(it.type=='text'){e.textContent=v;e.style.fontSize=it.size+'mm';e.style.fontWeight=it.bold?700:400}
+      if(it.type=='image'){const g=new Image();g.src=v;g.draggable=false;g.style.cssText=`display:block;pointer-events:none;width:${it.size}mm`;e.append(g)}
+      if(it.type=='box'){e.style.width=it.size+'mm';e.style.height=it.size/2+'mm';e.style.border='0.4mm solid #000'}
+      if(it.type=='barcode'){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');JsBarcode(s,v,{format:'CODE128',height:50,margin:0});s.setAttribute('viewBox',`0 0 ${parseFloat(s.getAttribute('width'))} ${parseFloat(s.getAttribute('height'))}`);s.removeAttribute('height');s.setAttribute('width',it.size+'mm');e.append(s)}
+      if(it.type=='qr'){const c=qrcode(0,'M');qrcode.stringToBytes=qrcode.stringToBytesFuncs['UTF-8'];c.addData(v);c.make();e.innerHTML=c.createSvgTag({scalable:true,margin:0});e.style.width=e.style.height=it.size+'mm'}
+    }catch{e.textContent='Invalid code'}
+    if(edit)e.onpointerdown=ev=>{sel=it;props();const x=it.x,y=it.y,sx=ev.clientX,sy=ev.clientY;
+      onpointermove=m=>{it.x=+(x+(m.clientX-sx)/MM).toFixed(1);it.y=+(y+(m.clientY-sy)/MM).toFixed(1);draw()};
+      onpointerup=onpointercancel=()=>onpointermove=null;draw()};
+    L.append(e)});
+  return L}
+function draw(){$('#stage').replaceChildren(make(d,{},true))}
+function props(){$('#props').hidden=!sel;if(sel){$('#val').hidden=sel.type=='image';$('#val').value=sel.value;$('#sz').value=sel.size}}
+function open_(l){id=l?.id??null;d=l?structuredClone(l.design):fresh();sel=null;$('#name').value=l?.name??'';$('#w').value=d.w;$('#h').value=d.h;$('#size').value='';props();draw()}
+function list(){$('#list').replaceChildren(...all.filter(l=>l.name.toLowerCase().includes($('#find').value.toLowerCase())).map(l=>btn(trash?'Restore '+l.name:l.name,async()=>{if(!trash)return open_(l);await api('labels/'+l.id+'/restore','POST');load()})))}
+async function load(){all=await api('labels?trash='+trash);list()}
+async function save(copy){const b={name:$('#name').value.trim()||'Untitled',design:d};
+  if(id&&!copy)await api('labels/'+id,'PUT',b);else id=(await api('labels','POST',b)).id;await load();alert('Saved')}
+async function users(){$('#ul').replaceChildren(...(await api('users')).map(u=>{const r=document.createElement('div');r.className='row';r.append(u.username+(u.active?'':' (disabled)'));
+  if(u.role=='user')r.append(btn(u.active?'Disable':'Enable',async()=>{await api('users/'+u.id,'PATCH',{active:!u.active});users()}),
+   btn('Reset password',async()=>{const p=prompt('New password (8+ characters)');if(p){await api('users/'+u.id,'PATCH',{password:p});alert('Password changed')}}),
+   btn('Delete',async()=>{if(confirm('Delete this user and their labels?')){await api('users/'+u.id,'DELETE');users()}}));return r}))}
+function start(){$('#login').hidden=true;$('header').hidden=$('main').hidden=false;$('#adm').hidden=$('#tools').hidden=localStorage.role!='admin';templates();open_();load()}
+$('#in').onclick=async()=>{const r=await api('login','POST',{username:$('#u').value,password:$('#p').value});localStorage.t=r.token;localStorage.role=r.role;start()};
+$('#out').onclick=signOut;$('#new').onclick=()=>open_();$('#find').oninput=list;
+$('#save').onclick=()=>save();$('#copy').onclick=()=>save(true);
+$('#del').onclick=async()=>{if(id&&confirm('Move this label to trash? It is removed after 30 days.')){await api('labels/'+id,'DELETE');open_();load()}};
+$('#bin').onclick=e=>{trash=!trash;e.target.textContent=trash?'Show saved labels':'Show trash';load()};
+async function templates(){const admin=localStorage.role=='admin';
+  $('#tpl').replaceChildren(...(await api('templates')).map(t=>{const r=document.createElement('div');r.append(btn(t.name,()=>open_({name:t.name,design:t.design})));
+    if(admin)r.append(btn('Delete',async()=>{if(confirm('Delete template '+t.name+'?')){await api('templates/'+t.id,'DELETE');templates()}}));return r}))}
+$('#mt').onclick=async()=>{const name=prompt('Template name',$('#name').value);if(name){await api('templates','POST',{name,design:d});templates()}};
+$('#cam').onchange=async e=>{const f=e.target.files[0];if(!f)return;const b=await createImageBitmap(f),k=Math.min(1,1000/Math.max(b.width,b.height)),c=document.createElement('canvas');
+  c.width=b.width*k;c.height=b.height*k;c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+  const w=Math.min(d.w,300*b.width/b.height),h=Math.round(w*b.height/b.width);
+  open_({name:'Photo label',design:{w:Math.round(w),h,items:[{type:'image',x:0,y:0,size:Math.round(w),value:c.toDataURL('image/jpeg',.8)}]}});e.target.value=''};
+$('#share').onclick=async()=>{const row=$('#csv').value.trim()?parseCSV($('#csv').value)[0]:{};
+  const el=make(d,{date:new Date().toLocaleDateString('en-GB'),serial:1,...row});$('#stage').replaceChildren(el);
+  let blob;try{blob=await htmlToImage.toBlob(el,{pixelRatio:4,backgroundColor:'#fff'})}finally{draw()}
+  const name=($('#name').value||'sticker')+'.png',file=new File([blob],name,{type:'image/png'});
+  if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]});return}catch(x){if(x.name=='AbortError')return}}
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();alert('Image downloaded. Attach it in any app.')};
+$('#adm').onclick=()=>{$('#users').hidden=!$('#users').hidden;users()};
+$('#mk').onclick=async()=>{await api('users','POST',{username:$('#nu').value,password:$('#np').value});$('#nu').value=$('#np').value='';users()};
+$('#size').onchange=e=>{if(e.target.value){[d.w,d.h]=e.target.value.split('x').map(Number);$('#w').value=d.w;$('#h').value=d.h;draw()}};
+$('#w').oninput=$('#h').oninput=()=>{d.w=+$('#w').value||d.w;d.h=+$('#h').value||d.h;draw()};
+document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{const t=b.dataset.add;sel={type:t,x:3,y:10,size:{text:4,barcode:35,qr:18,box:30}[t],value:t=='text'?'Text':'12345678'};d.items.push(sel);props();draw()});
+$('#val').oninput=e=>{sel.value=e.target.value;draw()};$('#sz').oninput=e=>{sel.size=+e.target.value||sel.size;draw()};
+$('#bold').onclick=()=>{sel.bold=!sel.bold;draw()};$('#rm').onclick=()=>{d.items=d.items.filter(i=>i!==sel);sel=null;props();draw()};
+function parseCSV(t){const rows=t.trim().split(/\r?\n/).map(l=>[...l.matchAll(/("(?:[^"]|"")*"|[^,]*)(,|$)/g)].map(m=>m[1].replace(/^"|"$/g,'').replace(/""/g,'"').trim()));
+  const head=rows.shift();return rows.map(r=>Object.fromEntries(head.map((k,i)=>[k,r[i]??''])))}
+$('#pr').onclick=()=>{const rows=$('#csv').value.trim()?parseCSV($('#csv').value):[{}];const n=Math.min(+$('#n').value||1,500);let s=0;const out=[];
+  rows.forEach(r=>{for(let i=0;i<n;i++)out.push(make(d,{date:new Date().toLocaleDateString('en-GB'),...r,serial:++s}))});
+  $('#page').textContent=`@page{size:${d.w}mm ${d.h}mm;margin:0}@media print{body{margin:0}}`;$('#print').replaceChildren(...out);print()};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+if(localStorage.t)start();
+</script></body></html>

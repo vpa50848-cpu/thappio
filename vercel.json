@@ -1,0 +1,3 @@
+{"functions":{"api/index.py":{"includeFiles":"schema.sql"}},
+ "rewrites":[{"source":"/api/(.*)","destination":"/api/index"}],
+ "crons":[{"path":"/api/cron","schedule":"0 3 * * *"}]}

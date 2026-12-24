@@ -1,0 +1,19 @@
+name: backup
+on:
+  schedule: [{cron: "30 20 * * *"}]   # 02:00 IST
+  workflow_dispatch:
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    env:
+      DB: ${{ secrets.BACKUP_DATABASE_URL }}
+      KEY: ${{ secrets.BACKUP_PASSWORD }}
+    steps:
+      - run: |
+          set -euo pipefail
+          test -n "$KEY"
+          docker run --rm -e DB postgres:17 sh -c 'pg_dump "$DB" --clean --if-exists --no-owner -t public.app_users -t public.labels -t public.templates' > backup.sql
+          gzip backup.sql
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:KEY -in backup.sql.gz -out backup.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: database-backup, path: backup.enc, retention-days: 30}
